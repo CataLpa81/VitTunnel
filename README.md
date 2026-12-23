@@ -41,7 +41,17 @@
 
 ## Install
 
-Requires macOS 14+ with Xcode Command Line Tools and key-based SSH access.
+**Option 1 — Download Release (Universal: Apple Silicon & Intel)**
+
+Download `VitTunnel-v1.0.0-universal.dmg` from [GitHub Releases](https://github.com/CataLpa81/VitTunnel/releases) and drag `VitTunnel.app` into `/Applications`. Because the release uses ad-hoc signing (not notarized with a paid Apple Developer ID), if macOS Gatekeeper blocks the first launch, run:
+
+```bash
+xattr -cr /Applications/VitTunnel.app
+```
+
+Then open **Gear → Install CLI** to link `vittunnel` into `~/.local/bin/vittunnel`.
+
+**Option 2 — Build from Source** (macOS 14+ with Xcode Command Line Tools)
 
 ```bash
 git clone https://github.com/CataLpa81/VitTunnel.git
@@ -49,7 +59,7 @@ cd VitTunnel && ./build.sh
 open /Applications/VitTunnel.app
 ```
 
-`build.sh` compiles the app and bundled CLI, installs `/Applications/VitTunnel.app`, and symlinks `~/.local/bin/vittunnel` (or install the CLI anytime via **Gear → Install CLI**).
+`build.sh` compiles the app and bundled CLI, installs `/Applications/VitTunnel.app`, and symlinks `~/.local/bin/vittunnel`.
 
 ## CLI Usage
 

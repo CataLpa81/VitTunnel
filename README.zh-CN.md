@@ -41,7 +41,17 @@
 
 ## 安装
 
-需要 macOS 14+、Xcode Command Line Tools，并已配置目标机器免密 SSH 登录。
+**方式一：下载安装包（Universal 通用版，支持 Apple Silicon 与 Intel）**
+
+前往 [GitHub Releases](https://github.com/CataLpa81/VitTunnel/releases) 下载 `VitTunnel-v1.0.0-universal.dmg`，将 `VitTunnel.app` 拖入 `/Applications`。由于目前使用本地 ad-hoc 签名（未经付费 Apple Developer ID 公证），首次打开若遇到 macOS 安全性拦截，可执行：
+
+```bash
+xattr -cr /Applications/VitTunnel.app
+```
+
+打开应用后，在右上角 **齿轮 → 安装 CLI** 一键将 `vittunnel` 软链到 `~/.local/bin/vittunnel`。
+
+**方式二：源码编译**（需要 macOS 14+ 与 Xcode Command Line Tools）
 
 ```bash
 git clone https://github.com/CataLpa81/VitTunnel.git
@@ -49,7 +59,7 @@ cd VitTunnel && ./build.sh
 open /Applications/VitTunnel.app
 ```
 
-`build.sh` 会一并编译主应用与内置 CLI，安装 `/Applications/VitTunnel.app` 并自动软链 `~/.local/bin/vittunnel`（也可随时在右上角 **齿轮 → 安装 CLI** 一键安装）。
+`build.sh` 会一并编译主应用与内置 CLI，安装 `/Applications/VitTunnel.app` 并自动软链 `~/.local/bin/vittunnel`。
 
 ## CLI 用法
 

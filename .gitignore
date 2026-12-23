@@ -6,3 +6,4 @@
 *.iconset/
 .build/
 DerivedData/
+dist/

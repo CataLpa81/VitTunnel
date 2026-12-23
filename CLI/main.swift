@@ -1,6 +1,6 @@
 import Foundation
 
-private let cliVersion = "1.1.0"
+private let cliVersion = "1.0.0"
 
 private var socketPath: String {
     let home = FileManager.default.homeDirectoryForCurrentUser
