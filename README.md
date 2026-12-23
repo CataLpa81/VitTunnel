@@ -25,7 +25,6 @@
 
 <div align="center">
   <img src="assets/media/vittunnel-promo.gif" alt="VitTunnel Interactive Demo" width="100%" />
-  <p><sub><a href="assets/media/vittunnel-promo.mp4">Download 1080p MP4 demo</a></sub></p>
 </div>
 
 ## Features & Workflow

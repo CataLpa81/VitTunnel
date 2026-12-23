@@ -25,7 +25,6 @@
 
 <div align="center">
   <img src="assets/media/vittunnel-promo.gif" alt="VitTunnel 操作演示动图" width="100%" />
-  <p><sub><a href="assets/media/vittunnel-promo.mp4">下载 1080p MP4 高清演示视频</a></sub></p>
 </div>
 
 ## 特性与三步上手
