@@ -14,7 +14,7 @@ rm -rf AppIcon.iconset
 swiftc -O -parse-as-library \
   -framework AppKit \
   -framework SwiftUI \
-  ControlServer.swift TunnelManager.swift TunnelApp.swift \
+  Localization.swift ControlServer.swift TunnelManager.swift TunnelApp.swift \
   -o "$APP/Contents/MacOS/VitTunnel"
 
 codesign --force --sign - "$APP"

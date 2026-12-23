@@ -9,6 +9,13 @@ let sizes: [(String, Int)] = [
     ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
 ]
 
+func cgColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> CGColor {
+    let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+    let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+    let b = CGFloat(hex & 0xFF) / 255.0
+    return CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [r, g, b, alpha])!
+}
+
 func renderIcon(px: Int) -> Data {
     let s = CGFloat(px)
     let rep = NSBitmapImageRep(
@@ -19,43 +26,96 @@ func renderIcon(px: Int) -> Data {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let ctx = NSGraphicsContext.current!.cgContext
+    ctx.setAllowsAntialiasing(true)
+    ctx.setShouldAntialias(true)
 
-    let pad = s * 0.08
+    // macOS squircle rounded rect
+    let pad = s * 0.082
     let rect = CGRect(x: pad, y: pad, width: s - pad * 2, height: s - pad * 2)
-    let path = CGPath(roundedRect: rect, cornerWidth: s * 0.22, cornerHeight: s * 0.22, transform: nil)
-    ctx.addPath(path)
+    let corner = s * 0.225
+    let squircle = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+
+    // 1. Solid flat Deep Charcoal (#1E2221) base — no gradient, no glow
+    ctx.saveGState()
+    ctx.addPath(squircle)
+    ctx.setFillColor(cgColor(0x1E2221))
+    ctx.fillPath()
+
+    ctx.addPath(squircle)
     ctx.clip()
 
-    let colors = [
-        CGColor(red: 0.04, green: 0.62, blue: 0.56, alpha: 1),
-        CGColor(red: 0.03, green: 0.30, blue: 0.42, alpha: 1),
-    ] as CFArray
-    let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-    ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: s), end: CGPoint(x: s, y: 0), options: [])
+    // Coordinates (CoreGraphics y=0 is bottom, y=s is top)
+    let leftCenter = CGPoint(x: s * 0.29, y: s * 0.49)
+    let rightCenter = CGPoint(x: s * 0.71, y: s * 0.49)
+    let ringRadius = s * 0.084
+    let ringStroke = s * 0.040
 
-    // Tunnel arch + glowing nodes
-    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.92))
-    ctx.setLineWidth(s * 0.075)
+    // 2. Lower dotted return arc (flat subtle bone white)
+    let lowerPath = CGMutablePath()
+    lowerPath.move(to: leftCenter)
+    lowerPath.addCurve(
+        to: rightCenter,
+        control1: CGPoint(x: s * 0.39, y: s * 0.28),
+        control2: CGPoint(x: s * 0.61, y: s * 0.28)
+    )
+    ctx.saveGState()
+    ctx.addPath(lowerPath)
+    ctx.setStrokeColor(cgColor(0xF8F6F0, alpha: 0.22))
+    ctx.setLineWidth(s * 0.030)
     ctx.setLineCap(.round)
+    ctx.setLineDash(phase: 0, lengths: [s * 0.003, s * 0.068])
+    ctx.strokePath()
+    ctx.restoreGState()
 
-    let cx = s * 0.5
-    let cy = s * 0.46
-    let r = s * 0.23
-    ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: 0, endAngle: .pi, clockwise: false)
+    // 3. Upper Dual-Port Bridge Arc (pure flat Warm Bone White #F8F6F0)
+    let upperPath = CGMutablePath()
+    upperPath.move(to: leftCenter)
+    upperPath.addCurve(
+        to: rightCenter,
+        control1: CGPoint(x: s * 0.38, y: s * 0.75),
+        control2: CGPoint(x: s * 0.62, y: s * 0.75)
+    )
+    ctx.addPath(upperPath)
+    ctx.setStrokeColor(cgColor(0xF8F6F0))
+    ctx.setLineWidth(s * 0.052)
+    ctx.setLineCap(.round)
     ctx.strokePath()
 
-    ctx.move(to: CGPoint(x: cx - r, y: cy))
-    ctx.addLine(to: CGPoint(x: cx - r, y: s * 0.24))
-    ctx.move(to: CGPoint(x: cx + r, y: cy))
-    ctx.addLine(to: CGPoint(x: cx + r, y: s * 0.24))
+    // 4. Left Port Node (Local — pure Warm Bone White #F8F6F0 ring on #1E2221)
+    let leftRect = CGRect(
+        x: leftCenter.x - ringRadius,
+        y: leftCenter.y - ringRadius,
+        width: ringRadius * 2,
+        height: ringRadius * 2
+    )
+    ctx.setFillColor(cgColor(0x1E2221))
+    ctx.fillEllipse(in: leftRect)
+    ctx.setStrokeColor(cgColor(0xF8F6F0))
+    ctx.setLineWidth(ringStroke)
+    ctx.strokeEllipse(in: leftRect)
+
+    // 5. Right Port Node (Remote — solid Living Moss #2A5A43 fill with clean bone dot or solid moss ring)
+    let rightRect = CGRect(
+        x: rightCenter.x - ringRadius,
+        y: rightCenter.y - ringRadius,
+        width: ringRadius * 2,
+        height: ringRadius * 2
+    )
+    ctx.setFillColor(cgColor(0x1E2221))
+    ctx.fillEllipse(in: rightRect)
+    ctx.setStrokeColor(cgColor(0x2A5A43))
+    ctx.setLineWidth(ringStroke)
+    ctx.strokeEllipse(in: rightRect)
+
+    // Subtle crisp inner hairline around squircle
+    let insetRect = rect.insetBy(dx: s * 0.006, dy: s * 0.006)
+    let innerBorder = CGPath(roundedRect: insetRect, cornerWidth: corner - s * 0.006, cornerHeight: corner - s * 0.006, transform: nil)
+    ctx.addPath(innerBorder)
+    ctx.setStrokeColor(cgColor(0xF8F6F0, alpha: 0.10))
+    ctx.setLineWidth(max(1.0, s * 0.010))
     ctx.strokePath()
 
-    // Base bridge line
-    ctx.setStrokeColor(CGColor(red: 0.55, green: 0.98, blue: 0.88, alpha: 0.95))
-    ctx.setLineWidth(s * 0.055)
-    ctx.move(to: CGPoint(x: s * 0.20, y: s * 0.24))
-    ctx.addLine(to: CGPoint(x: s * 0.80, y: s * 0.24))
-    ctx.strokePath()
+    ctx.restoreGState()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

@@ -2,6 +2,51 @@ import AppKit
 import Foundation
 import SwiftUI
 
+struct TargetHost: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var host: String
+    var alias: String = ""
+    var defaultLocalHost: String = "127.0.0.1"
+    var defaultRemoteHost: String = "127.0.0.1"
+    var defaultAutoReconnect: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case id, host, alias, defaultLocalHost, defaultRemoteHost, defaultAutoReconnect
+    }
+
+    init(
+        id: UUID = UUID(),
+        host: String,
+        alias: String = "",
+        defaultLocalHost: String = "127.0.0.1",
+        defaultRemoteHost: String = "127.0.0.1",
+        defaultAutoReconnect: Bool = true
+    ) {
+        self.id = id
+        self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultLocalHost = defaultLocalHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : defaultLocalHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultRemoteHost = defaultRemoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : defaultRemoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultAutoReconnect = defaultAutoReconnect
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        host = try c.decode(String.self, forKey: .host).trimmingCharacters(in: .whitespacesAndNewlines)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lh = try c.decodeIfPresent(String.self, forKey: .defaultLocalHost)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaultLocalHost = (lh?.isEmpty == false) ? lh! : "127.0.0.1"
+        let rh = try c.decodeIfPresent(String.self, forKey: .defaultRemoteHost)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaultRemoteHost = (rh?.isEmpty == false) ? rh! : "127.0.0.1"
+        defaultAutoReconnect = try c.decodeIfPresent(Bool.self, forKey: .defaultAutoReconnect) ?? true
+    }
+
+    var displayName: String {
+        alias.isEmpty ? host : alias
+    }
+}
+
 struct TunnelConfig: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -51,6 +96,12 @@ struct TunnelConfig: Identifiable, Codable, Equatable {
     }
 }
 
+struct LogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let isSuccess: Bool
+}
+
 enum TunnelStatus: Equatable {
     case stopped
     case connecting
@@ -59,10 +110,10 @@ enum TunnelStatus: Equatable {
 
     var label: String {
         switch self {
-        case .stopped: return "已停止"
-        case .connecting: return "连接中…"
-        case .connected: return "已连接"
-        case .error: return "异常"
+        case .stopped: return L10n.shared.t("status.stopped")
+        case .connecting: return L10n.shared.t("status.connecting")
+        case .connected: return L10n.shared.t("status.connected")
+        case .error: return L10n.shared.t("status.error")
         }
     }
 
@@ -85,9 +136,11 @@ enum TunnelStatus: Equatable {
 
 @MainActor
 final class TunnelManager: ObservableObject {
+    @Published var hosts: [TargetHost] = []
+    @Published var selectedHostID: UUID?
     @Published var tunnels: [TunnelConfig] = []
     @Published var statuses: [UUID: TunnelStatus] = [:]
-    @Published var logs: [String] = []
+    @Published var logs: [LogEntry] = []
 
     private var processes: [UUID: Process] = [:]
     private var terminatingProcesses: [UUID: [Process]] = [:]
@@ -104,6 +157,7 @@ final class TunnelManager: ObservableObject {
     }()
 
     private let configURL: URL
+    private let hostsURL: URL
     private let socketURL: URL
     private var controlServer: ControlServer?
 
@@ -112,6 +166,7 @@ final class TunnelManager: ObservableObject {
         let dir = appSupport.appendingPathComponent("TunnelManager", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.configURL = dir.appendingPathComponent("tunnels.json")
+        self.hostsURL = dir.appendingPathComponent("hosts.json")
         self.socketURL = dir.appendingPathComponent("control.sock")
         load()
         let srv = ControlServer(socketPath: socketURL.path, manager: self)
@@ -126,26 +181,100 @@ final class TunnelManager: ObservableObject {
         }.count
     }
 
+    var selectedHost: TargetHost? {
+        if let id = selectedHostID, let found = hosts.first(where: { $0.id == id }) {
+            return found
+        }
+        return hosts.first
+    }
+
+    static func defaultTunnelName(localPort: Int, remotePort: Int) -> String {
+        if localPort == remotePort {
+            return L10n.shared.fmt("port.default_name", localPort)
+        }
+        return L10n.shared.fmt("port.default_mapped_name", localPort, remotePort)
+    }
+
+    func tunnels(for host: TargetHost) -> [TunnelConfig] {
+        let key = host.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tunnels.filter { $0.sshHost.trimmingCharacters(in: .whitespacesAndNewlines) == key }
+    }
+
+    func activeCount(for host: TargetHost) -> Int {
+        tunnels(for: host).filter {
+            if case .connected = (statuses[$0.id] ?? .stopped) { return true }
+            return false
+        }.count
+    }
+
+    func hostStatus(for host: TargetHost) -> TunnelStatus {
+        let list = tunnels(for: host)
+        var hasConnecting = false
+        var firstError: String?
+        for t in list {
+            switch statuses[t.id] ?? .stopped {
+            case .connected:
+                return .connected
+            case .connecting:
+                hasConnecting = true
+            case let .error(msg):
+                if firstError == nil { firstError = msg }
+            case .stopped:
+                break
+            }
+        }
+        if hasConnecting { return .connecting }
+        if let err = firstError { return .error(err) }
+        return .stopped
+    }
+
     func load() {
+        var needsSaveTunnels = false
+        var needsSaveHosts = false
+
         if let data = try? Data(contentsOf: configURL),
            let decoded = try? JSONDecoder().decode([TunnelConfig].self, from: data) {
             tunnels = decoded
         } else {
-            tunnels = [
-                TunnelConfig(
-                    name: "PoliPop Inspector",
-                    sshHost: "32.189.219.105",
-                    localPort: 18620,
-                    remoteHost: "127.0.0.1",
-                    remotePort: 18620,
-                    autoReconnect: true
-                )
-            ]
-            save()
+            tunnels = []
+            needsSaveTunnels = true
         }
+
+        if let data = try? Data(contentsOf: hostsURL),
+           let decoded = try? JSONDecoder().decode([TargetHost].self, from: data) {
+            hosts = decoded
+        } else {
+            hosts = []
+            needsSaveHosts = true
+        }
+
+        // Sync any sshHost present in tunnels into hosts so every tunnel has a tab
+        for t in tunnels {
+            let trimmed = t.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !hosts.contains(where: { $0.host == trimmed }) {
+                hosts.append(
+                    TargetHost(
+                        host: trimmed,
+                        defaultLocalHost: t.localHost,
+                        defaultRemoteHost: t.remoteHost,
+                        defaultAutoReconnect: t.autoReconnect
+                    )
+                )
+                needsSaveHosts = true
+            }
+        }
+
         for t in tunnels where statuses[t.id] == nil {
             statuses[t.id] = .stopped
         }
+
+        if selectedHostID == nil || !hosts.contains(where: { $0.id == selectedHostID }) {
+            selectedHostID = hosts.first?.id
+        }
+
+        if needsSaveTunnels { save() }
+        if needsSaveHosts { saveHosts() }
     }
 
     func save() {
@@ -154,22 +283,148 @@ final class TunnelManager: ObservableObject {
         }
     }
 
-    func addOrUpdate(_ config: TunnelConfig) {
-        if let idx = tunnels.firstIndex(where: { $0.id == config.id }) {
-            let wasRunning = statuses[config.id]?.isActive == true
-                || processes[config.id]?.isRunning == true
-                || pendingStartTasks[config.id] != nil
-            if wasRunning || reconnectTasks[config.id] != nil {
-                stop(id: config.id)
+    func saveHosts() {
+        if let data = try? JSONEncoder().encode(hosts) {
+            try? data.write(to: hostsURL, options: .atomic)
+        }
+    }
+
+    @discardableResult
+    func ensureHostExists(
+        sshHost: String,
+        defaultLocalHost: String = "127.0.0.1",
+        defaultRemoteHost: String = "127.0.0.1",
+        defaultAutoReconnect: Bool = true
+    ) -> TargetHost {
+        let trimmed = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existing = hosts.first(where: { $0.host == trimmed }) {
+            return existing
+        }
+        let created = TargetHost(
+            host: trimmed,
+            defaultLocalHost: defaultLocalHost,
+            defaultRemoteHost: defaultRemoteHost,
+            defaultAutoReconnect: defaultAutoReconnect
+        )
+        hosts.append(created)
+        if selectedHostID == nil {
+            selectedHostID = created.id
+        }
+        saveHosts()
+        return created
+    }
+
+    @discardableResult
+    func addOrUpdateHost(_ target: TargetHost) -> TargetHost {
+        let normalized = TargetHost(
+            id: target.id,
+            host: target.host,
+            alias: target.alias,
+            defaultLocalHost: target.defaultLocalHost,
+            defaultRemoteHost: target.defaultRemoteHost,
+            defaultAutoReconnect: target.defaultAutoReconnect
+        )
+
+        if let idx = hosts.firstIndex(where: { $0.id == normalized.id }) {
+            let oldHost = hosts[idx].host
+            hosts[idx] = normalized
+            if oldHost != normalized.host {
+                var tunnelsChanged = false
+                for i in tunnels.indices where tunnels[i].sshHost.trimmingCharacters(in: .whitespacesAndNewlines) == oldHost {
+                    let id = tunnels[i].id
+                    let wasRunning = statuses[id]?.isActive == true
+                        || processes[id]?.isRunning == true
+                        || pendingStartTasks[id] != nil
+                    if wasRunning || reconnectTasks[id] != nil {
+                        stop(id: id)
+                    }
+                    tunnels[i].sshHost = normalized.host
+                    tunnelsChanged = true
+                    if wasRunning {
+                        start(id: id)
+                    }
+                }
+                if tunnelsChanged {
+                    save()
+                }
             }
-            tunnels[idx] = config
+            saveHosts()
+            selectedHostID = normalized.id
+            return normalized
+        } else if let existingIdx = hosts.firstIndex(where: { $0.host == normalized.host }) {
+            var updated = hosts[existingIdx]
+            if !normalized.alias.isEmpty {
+                updated.alias = normalized.alias
+            }
+            updated.defaultLocalHost = normalized.defaultLocalHost
+            updated.defaultRemoteHost = normalized.defaultRemoteHost
+            updated.defaultAutoReconnect = normalized.defaultAutoReconnect
+            hosts[existingIdx] = updated
+            saveHosts()
+            selectedHostID = updated.id
+            return updated
+        } else {
+            hosts.append(normalized)
+            saveHosts()
+            selectedHostID = normalized.id
+            return normalized
+        }
+    }
+
+    func deleteHost(id: UUID) {
+        guard let idx = hosts.firstIndex(where: { $0.id == id }) else { return }
+        let removedHost = hosts.remove(at: idx)
+        let matchingIDs = tunnels(for: removedHost).map(\.id)
+        for tid in matchingIDs {
+            stop(id: tid)
+            statuses.removeValue(forKey: tid)
+        }
+        if !matchingIDs.isEmpty {
+            let idSet = Set(matchingIDs)
+            tunnels.removeAll { idSet.contains($0.id) }
+            save()
+        }
+        if selectedHostID == id {
+            if idx < hosts.count {
+                selectedHostID = hosts[idx].id
+            } else {
+                selectedHostID = hosts.last?.id
+            }
+        }
+        saveHosts()
+    }
+
+    func addOrUpdate(_ config: TunnelConfig) {
+        var normalized = config
+        normalized.sshHost = config.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        normalized.name = trimmedName.isEmpty
+            ? Self.defaultTunnelName(localPort: config.localPort, remotePort: config.remotePort)
+            : trimmedName
+
+        let targetHost = ensureHostExists(
+            sshHost: normalized.sshHost,
+            defaultLocalHost: normalized.localHost,
+            defaultRemoteHost: normalized.remoteHost,
+            defaultAutoReconnect: normalized.autoReconnect
+        )
+
+        if let idx = tunnels.firstIndex(where: { $0.id == normalized.id }) {
+            let wasRunning = statuses[normalized.id]?.isActive == true
+                || processes[normalized.id]?.isRunning == true
+                || pendingStartTasks[normalized.id] != nil
+            if wasRunning || reconnectTasks[normalized.id] != nil {
+                stop(id: normalized.id)
+            }
+            tunnels[idx] = normalized
             if wasRunning {
-                start(id: config.id)
+                start(id: normalized.id)
             }
         } else {
-            tunnels.append(config)
-            statuses[config.id] = .stopped
+            tunnels.append(normalized)
+            statuses[normalized.id] = .stopped
         }
+        selectedHostID = targetHost.id
         save()
     }
 
@@ -196,6 +451,18 @@ final class TunnelManager: ObservableObject {
 
     func stopAll() {
         for t in tunnels {
+            stop(id: t.id)
+        }
+    }
+
+    func startAll(for host: TargetHost) {
+        for t in tunnels(for: host) where statuses[t.id]?.isActive != true {
+            start(id: t.id)
+        }
+    }
+
+    func stopAll(for host: TargetHost) {
+        for t in tunnels(for: host) {
             stop(id: t.id)
         }
     }
@@ -260,7 +527,7 @@ final class TunnelManager: ObservableObject {
         }
 
         statuses[id] = .connecting
-        appendLog("[\(config.name)] 启动隧道 \(config.localHost):\(config.localPort) -> \(config.sshHost) -> \(config.remoteHost):\(config.remotePort)")
+        appendLog("[\(config.name)] \(L10n.shared.fmt("log.starting", config.localHost, config.localPort, config.sshHost, config.remoteHost, config.remotePort))")
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
@@ -314,13 +581,13 @@ final class TunnelManager: ObservableObject {
                 if self.manualStop.contains(id) {
                     self.retryAttempts[id] = 0
                     self.statuses[id] = .stopped
-                    self.appendLog("[\(config.name)] 已停止")
+                    self.appendLog("[\(config.name)] \(L10n.shared.t("log.stopped"))")
                     return
                 }
 
                 let code = finishedProc.terminationStatus
                 let reason = stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
-                let msg = reason.isEmpty ? "SSH 退出 (code \(code))" : reason.components(separatedBy: .newlines).last ?? reason
+                let msg = reason.isEmpty ? L10n.shared.fmt("log.ssh_exited", code) : reason.components(separatedBy: .newlines).last ?? reason
 
                 let lower = reason.lowercased()
                 let isPortConflict = lower.contains("address already in use")
@@ -328,20 +595,20 @@ final class TunnelManager: ObservableObject {
                     || lower.contains("could not request local forwarding")
 
                 if isPortConflict {
-                    let conflictMsg = "本地端口 \(config.localPort) 已被占用，已停止自动重连"
+                    let conflictMsg = L10n.shared.fmt("log.port_conflict", config.localPort)
                     self.statuses[id] = .error(conflictMsg)
                     self.appendLog("[\(config.name)] \(conflictMsg)")
                     return
                 }
 
                 self.statuses[id] = .error(msg)
-                self.appendLog("[\(config.name)] 断开: \(msg)")
+                self.appendLog("[\(config.name)] \(L10n.shared.fmt("log.disconnected", msg))")
 
                 if let latest = self.tunnels.first(where: { $0.id == id }), latest.autoReconnect {
                     let attempt = self.retryAttempts[id] ?? 0
                     let delay = min(30, 3 * (1 << min(attempt, 4)))
                     self.retryAttempts[id] = attempt + 1
-                    self.appendLog("[\(latest.name)] \(delay) 秒后自动重连（第 \(attempt + 1) 次）…")
+                    self.appendLog("[\(latest.name)] \(L10n.shared.fmt("log.reconnecting", delay, attempt + 1))")
                     self.reconnectTasks[id] = Task {
                         try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
                         if !Task.isCancelled && !self.manualStop.contains(id) {
@@ -364,7 +631,7 @@ final class TunnelManager: ObservableObject {
                         if !Task.isCancelled && self.processes[id] === proc {
                             self.retryAttempts[id] = 0
                             self.statuses[id] = .connected
-                            self.appendLog("[\(config.name)] 隧道已就绪 http://\(config.localHost):\(config.localPort)")
+                            self.appendLog("[\(config.name)] \(L10n.shared.fmt("log.ready", config.localHost, config.localPort))", isSuccess: true)
                         }
                         return
                     }
@@ -377,7 +644,7 @@ final class TunnelManager: ObservableObject {
             }
         } catch {
             statuses[id] = .error(error.localizedDescription)
-            appendLog("[\(config.name)] 启动失败: \(error.localizedDescription)")
+            appendLog("[\(config.name)] \(L10n.shared.fmt("log.launch_failed", error.localizedDescription))")
         }
     }
 
@@ -400,7 +667,7 @@ final class TunnelManager: ObservableObject {
         }
         statuses[id] = .stopped
         if wasActive, let config = tunnels.first(where: { $0.id == id }) {
-            appendLog("[\(config.name)] 已停止")
+            appendLog("[\(config.name)] \(L10n.shared.t("log.stopped"))")
         }
     }
 
@@ -410,10 +677,33 @@ final class TunnelManager: ObservableObject {
     }
 
     func openInBrowser(config: TunnelConfig) {
-        let host = config.localHost.isEmpty ? "127.0.0.1" : config.localHost
-        if let url = URL(string: "http://\(host):\(config.localPort)") {
+        if let url = URL(string: browserURLString(for: config)) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    func browserURLString(for config: TunnelConfig) -> String {
+        let host = config.localHost.isEmpty ? "127.0.0.1" : config.localHost
+        return "http://\(host):\(config.localPort)"
+    }
+
+    func sshCommand(for config: TunnelConfig) -> String {
+        "ssh -N -L \(config.localHost):\(config.localPort):\(config.remoteHost):\(config.remotePort) \(config.sshHost)"
+    }
+
+    func copyToClipboard(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
+    @discardableResult
+    func addAndOptionallyStart(_ config: TunnelConfig, startImmediately: Bool) -> TunnelConfig {
+        addOrUpdate(config)
+        if startImmediately {
+            start(id: config.id)
+        }
+        return config
     }
 
     func handleControlRequest(_ req: [String: Any]) -> [String: Any] {
@@ -421,19 +711,40 @@ final class TunnelManager: ObservableObject {
         switch cmd {
         case "status":
             let rows = tunnels.map { serializeTunnel($0) }
-            return ["ok": true, "active_count": activeCount, "tunnels": rows]
+            let hostRows = hosts.map { h -> [String: Any] in
+                [
+                    "id": h.id.uuidString,
+                    "host": h.host,
+                    "alias": h.alias,
+                    "defaultLocalHost": h.defaultLocalHost,
+                    "defaultRemoteHost": h.defaultRemoteHost,
+                    "defaultAutoReconnect": h.defaultAutoReconnect,
+                    "tunnel_count": tunnels(for: h).count,
+                    "active_count": activeCount(for: h),
+                ]
+            }
+            return ["ok": true, "active_count": activeCount, "hosts": hostRows, "tunnels": rows]
 
         case "add":
-            guard let name = (req["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-                  let sshHost = (req["sshHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !sshHost.isEmpty,
-                  let localPort = req["localPort"] as? Int, (1...65535).contains(localPort),
-                  let remotePort = req["remotePort"] as? Int, (1...65535).contains(remotePort) else {
-                return ["ok": false, "error": "Missing or invalid name, sshHost, localPort, or remotePort"]
+            let sshHost = (req["sshHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let port = req["port"] as? Int
+            let localPortOpt = (req["localPort"] as? Int) ?? port
+            let remotePortOpt = (req["remotePort"] as? Int) ?? localPortOpt
+            guard !sshHost.isEmpty,
+                  let localPort = localPortOpt, (1...65535).contains(localPort),
+                  let remotePort = remotePortOpt, (1...65535).contains(remotePort) else {
+                return ["ok": false, "error": "Missing or invalid sshHost, port/localPort, or remotePort"]
             }
-            let localHost = ((req["localHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "127.0.0.1"
-            let remoteHost = ((req["remoteHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "127.0.0.1"
-            let autoReconnect = req["autoReconnect"] as? Bool ?? true
-            let existing = tunnels.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            let rawName = (req["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = rawName.isEmpty ? Self.defaultTunnelName(localPort: localPort, remotePort: remotePort) : rawName
+            let existingHost = hosts.first(where: { $0.host == sshHost })
+            let localHost = ((req["localHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? existingHost?.defaultLocalHost ?? "127.0.0.1"
+            let remoteHost = ((req["remoteHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? existingHost?.defaultRemoteHost ?? "127.0.0.1"
+            let autoReconnect = req["autoReconnect"] as? Bool ?? existingHost?.defaultAutoReconnect ?? true
+            let existing = tunnels.first(where: {
+                $0.sshHost.trimmingCharacters(in: .whitespacesAndNewlines) == sshHost
+                    && $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }) ?? tunnels.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
             let cfg = TunnelConfig(
                 id: existing?.id ?? UUID(),
                 name: name,
@@ -514,8 +825,9 @@ final class TunnelManager: ObservableObject {
         ]
     }
 
-    private func appendLog(_ line: String) {
-        logs.append("\(Self.logDateFormatter.string(from: Date()))  \(line)")
+    private func appendLog(_ line: String, isSuccess: Bool = false) {
+        let formatted = "\(Self.logDateFormatter.string(from: Date()))  \(line)"
+        logs.append(LogEntry(text: formatted, isSuccess: isSuccess))
         if logs.count > 200 {
             logs.removeFirst(logs.count - 200)
         }
