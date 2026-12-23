@@ -117,6 +117,15 @@ enum TunnelStatus: Equatable {
         }
     }
 
+    var stateKey: String {
+        switch self {
+        case .stopped: return "stopped"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .error: return "error"
+        }
+    }
+
     var isActive: Bool {
         switch self {
         case .connecting, .connected: return true
@@ -706,48 +715,98 @@ final class TunnelManager: ObservableObject {
         return config
     }
 
-    func handleControlRequest(_ req: [String: Any]) -> [String: Any] {
+    var isCLIInstalled: Bool {
+        let linkURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/bin/vittunnel")
+        guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: linkURL.path) else {
+            return false
+        }
+        return dest == bundledCLIURL.path
+    }
+
+    private var bundledCLIURL: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/bin/vittunnel")
+    }
+
+    func installCLI() -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let cliBinary = bundledCLIURL
+        guard fm.fileExists(atPath: cliBinary.path) else {
+            return (false, "Bundled CLI not found at \(cliBinary.path)")
+        }
+        let binDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+        let linkURL = binDir.appendingPathComponent("vittunnel")
+        do {
+            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: linkURL.path) || (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
+                try fm.removeItem(at: linkURL)
+            }
+            try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: cliBinary.path)
+            return (true, "~/.local/bin/vittunnel")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func handleControlRequest(_ req: [String: Any]) async -> [String: Any] {
         let cmd = (req["cmd"] as? String ?? "").lowercased()
         switch cmd {
         case "status":
-            let rows = tunnels.map { serializeTunnel($0) }
-            let hostRows = hosts.map { h -> [String: Any] in
-                [
-                    "id": h.id.uuidString,
-                    "host": h.host,
-                    "alias": h.alias,
-                    "defaultLocalHost": h.defaultLocalHost,
-                    "defaultRemoteHost": h.defaultRemoteHost,
-                    "defaultAutoReconnect": h.defaultAutoReconnect,
-                    "tunnel_count": tunnels(for: h).count,
-                    "active_count": activeCount(for: h),
-                ]
+            let hostFilterRaw = (req["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let filteredHosts: [TargetHost]
+            let filteredTunnels: [TunnelConfig]
+            if hostFilterRaw.isEmpty {
+                filteredHosts = hosts
+                filteredTunnels = tunnels
+            } else if let matchedHost = findHost(hostFilterRaw) {
+                filteredHosts = [matchedHost]
+                filteredTunnels = tunnels(for: matchedHost)
+            } else {
+                filteredHosts = []
+                filteredTunnels = tunnels.filter { $0.sshHost.caseInsensitiveCompare(hostFilterRaw) == .orderedSame }
             }
-            return ["ok": true, "active_count": activeCount, "hosts": hostRows, "tunnels": rows]
+            let rows = filteredTunnels.map { serializeTunnel($0) }
+            let hostRows = filteredHosts.map { serializeHost($0) }
+            let active = filteredTunnels.filter { (statuses[$0.id] ?? .stopped) == .connected }.count
+            return ["ok": true, "active_count": active, "hosts": hostRows, "tunnels": rows]
 
-        case "add":
-            let sshHost = (req["sshHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let port = req["port"] as? Int
-            let localPortOpt = (req["localPort"] as? Int) ?? port
-            let remotePortOpt = (req["remotePort"] as? Int) ?? localPortOpt
-            guard !sshHost.isEmpty,
-                  let localPort = localPortOpt, (1...65535).contains(localPort),
-                  let remotePort = remotePortOpt, (1...65535).contains(remotePort) else {
-                return ["ok": false, "error": "Missing or invalid sshHost, port/localPort, or remotePort"]
+        case "up", "add":
+            let isUp = (cmd == "up")
+            let rawHostInput = ((req["sshHost"] as? String) ?? (req["host"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawHostInput.isEmpty else {
+                return ["ok": false, "error": "Missing sshHost / host"]
             }
+
+            let resolvedTargetHost = findHost(rawHostInput)
+            let sshHost = resolvedTargetHost?.host ?? rawHostInput
+
+            guard let (localPort, remotePort) = parsePorts(from: req) else {
+                return ["ok": false, "error": "Missing or invalid port / localPort / remotePort (1-65535)"]
+            }
+
             let rawName = (req["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = rawName.isEmpty ? Self.defaultTunnelName(localPort: localPort, remotePort: remotePort) : rawName
-            let existingHost = hosts.first(where: { $0.host == sshHost })
-            let localHost = ((req["localHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? existingHost?.defaultLocalHost ?? "127.0.0.1"
-            let remoteHost = ((req["remoteHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? existingHost?.defaultRemoteHost ?? "127.0.0.1"
-            let autoReconnect = req["autoReconnect"] as? Bool ?? existingHost?.defaultAutoReconnect ?? true
+            let localHost = ((req["localHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 } ?? resolvedTargetHost?.defaultLocalHost ?? "127.0.0.1"
+            let remoteHost = ((req["remoteHost"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 } ?? resolvedTargetHost?.defaultRemoteHost ?? "127.0.0.1"
+            let autoReconnect = req["autoReconnect"] as? Bool ?? resolvedTargetHost?.defaultAutoReconnect ?? true
+
+            // Deduplicate strictly within the same sshHost to prevent cross-host overwrites
             let existing = tunnels.first(where: {
                 $0.sshHost.trimmingCharacters(in: .whitespacesAndNewlines) == sshHost
+                    && $0.localPort == localPort
+                    && $0.remotePort == remotePort
+            }) ?? (rawName.isEmpty ? nil : tunnels.first(where: {
+                $0.sshHost.trimmingCharacters(in: .whitespacesAndNewlines) == sshHost
                     && $0.name.caseInsensitiveCompare(name) == .orderedSame
-            }) ?? tunnels.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            }))
+
+            let finalName = rawName.isEmpty ? (existing?.name ?? name) : name
             let cfg = TunnelConfig(
                 id: existing?.id ?? UUID(),
-                name: name,
+                name: finalName,
                 sshHost: sshHost,
                 localHost: localHost,
                 localPort: localPort,
@@ -756,68 +815,306 @@ final class TunnelManager: ObservableObject {
                 autoReconnect: autoReconnect
             )
             addOrUpdate(cfg)
-            if req["start"] as? Bool == true {
+
+            let shouldStart = (req["start"] as? Bool) ?? isUp
+            let shouldWait = (req["wait"] as? Bool) ?? isUp
+            let shouldOpen = (req["open"] as? Bool) ?? false
+            let timeout = parseTimeout(from: req)
+
+            if shouldStart {
                 start(id: cfg.id)
+                if shouldWait {
+                    let (connected, errMsg) = await waitForTunnel(id: cfg.id, timeoutSeconds: timeout)
+                    let latest = tunnels.first(where: { $0.id == cfg.id }) ?? cfg
+                    if connected && shouldOpen {
+                        openInBrowser(config: latest)
+                    }
+                    var resp: [String: Any] = ["ok": connected, "tunnel": serializeTunnel(latest)]
+                    if let errMsg { resp["error"] = errMsg }
+                    return resp
+                } else if shouldOpen {
+                    openInBrowser(config: cfg)
+                }
             }
             return ["ok": true, "tunnel": serializeTunnel(cfg)]
 
         case "start":
             let target = (req["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if target.lowercased() == "all" {
+            let hostInput = (req["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let portInput = parseSinglePort(req["port"])
+            let shouldWait = (req["wait"] as? Bool) ?? false
+            let shouldOpen = (req["open"] as? Bool) ?? false
+            let timeout = parseTimeout(from: req)
+
+            if target.lowercased() == "all" && hostInput.isEmpty {
                 startAll()
+                if shouldWait {
+                    for t in tunnels {
+                        _ = await waitForTunnel(id: t.id, timeoutSeconds: timeout)
+                    }
+                }
                 return ["ok": true, "tunnels": tunnels.map { serializeTunnel($0) }]
             }
-            guard let t = findTunnel(target) else {
-                return ["ok": false, "error": "Tunnel not found: \(target)"]
+
+            if !hostInput.isEmpty && (target.isEmpty || target.lowercased() == "all") && portInput == nil {
+                guard let matchedHost = findHost(hostInput) else {
+                    return ["ok": false, "error": "Host not found: \(hostInput)"]
+                }
+                startAll(for: matchedHost)
+                let list = tunnels(for: matchedHost)
+                if shouldWait {
+                    for t in list {
+                        _ = await waitForTunnel(id: t.id, timeoutSeconds: timeout)
+                    }
+                }
+                return ["ok": true, "host": serializeHost(matchedHost), "tunnels": list.map { serializeTunnel($0) }]
+            }
+
+            guard let t = findTunnel(target: target, hostInput: hostInput, port: portInput) else {
+                return ["ok": false, "error": "Tunnel not found"]
             }
             start(id: t.id)
+            if shouldWait {
+                let (connected, errMsg) = await waitForTunnel(id: t.id, timeoutSeconds: timeout)
+                if connected && shouldOpen {
+                    openInBrowser(config: t)
+                }
+                var resp: [String: Any] = ["ok": connected, "tunnel": serializeTunnel(t)]
+                if let errMsg { resp["error"] = errMsg }
+                return resp
+            }
+            if shouldOpen {
+                openInBrowser(config: t)
+            }
             return ["ok": true, "tunnel": serializeTunnel(t)]
 
         case "stop":
             let target = (req["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if target.lowercased() == "all" {
+            let hostInput = (req["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let portInput = parseSinglePort(req["port"])
+
+            if target.lowercased() == "all" && hostInput.isEmpty {
                 stopAll()
                 return ["ok": true, "tunnels": tunnels.map { serializeTunnel($0) }]
             }
-            guard let t = findTunnel(target) else {
-                return ["ok": false, "error": "Tunnel not found: \(target)"]
+            if !hostInput.isEmpty && (target.isEmpty || target.lowercased() == "all") && portInput == nil {
+                guard let matchedHost = findHost(hostInput) else {
+                    return ["ok": false, "error": "Host not found: \(hostInput)"]
+                }
+                stopAll(for: matchedHost)
+                return ["ok": true, "host": serializeHost(matchedHost), "tunnels": tunnels(for: matchedHost).map { serializeTunnel($0) }]
+            }
+            guard let t = findTunnel(target: target, hostInput: hostInput, port: portInput) else {
+                return ["ok": false, "error": "Tunnel not found"]
             }
             stop(id: t.id)
             return ["ok": true, "tunnel": serializeTunnel(t)]
 
         case "remove":
             let target = (req["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let t = findTunnel(target) else {
-                return ["ok": false, "error": "Tunnel not found: \(target)"]
+            let hostInput = (req["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let portInput = parseSinglePort(req["port"])
+            guard let t = findTunnel(target: target, hostInput: hostInput, port: portInput) else {
+                return ["ok": false, "error": "Tunnel not found"]
             }
             delete(id: t.id)
-            return ["ok": true, "removed": t.name]
+            return ["ok": true, "removed": t.name, "id": t.id.uuidString]
+
+        case "open":
+            let target = (req["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let hostInput = (req["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let portInput = parseSinglePort(req["port"])
+            guard let t = findTunnel(target: target, hostInput: hostInput, port: portInput) else {
+                return ["ok": false, "error": "Tunnel not found"]
+            }
+            openInBrowser(config: t)
+            return ["ok": true, "url": browserURLString(for: t), "tunnel": serializeTunnel(t)]
+
+        case "logs":
+            if req["clear"] as? Bool == true {
+                logs.removeAll()
+                return ["ok": true, "logs": []]
+            }
+            let tail = max(1, min(200, (req["tail"] as? Int) ?? 50))
+            let slice = logs.suffix(tail).map(\.text)
+            return ["ok": true, "count": slice.count, "logs": slice]
+
+        case "host_list":
+            return ["ok": true, "hosts": hosts.map { serializeHost($0) }]
+
+        case "host_add":
+            let sshHost = (req["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sshHost.isEmpty else {
+                return ["ok": false, "error": "Missing host"]
+            }
+            let alias = (req["alias"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let localHost = ((req["defaultLocalHost"] as? String) ?? (req["localHost"] as? String) ?? "127.0.0.1")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let remoteHost = ((req["defaultRemoteHost"] as? String) ?? (req["remoteHost"] as? String) ?? "127.0.0.1")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let autoReconnect = (req["defaultAutoReconnect"] as? Bool) ?? (req["autoReconnect"] as? Bool) ?? true
+            let saved = addOrUpdateHost(TargetHost(
+                host: sshHost,
+                alias: alias,
+                defaultLocalHost: localHost.isEmpty ? "127.0.0.1" : localHost,
+                defaultRemoteHost: remoteHost.isEmpty ? "127.0.0.1" : remoteHost,
+                defaultAutoReconnect: autoReconnect
+            ))
+            return ["ok": true, "host": serializeHost(saved)]
+
+        case "host_remove":
+            let target = (req["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let matched = findHost(target) else {
+                return ["ok": false, "error": "Host not found: \(target)"]
+            }
+            let removedCount = tunnels(for: matched).count
+            deleteHost(id: matched.id)
+            return ["ok": true, "removed": matched.host, "removed_tunnels": removedCount]
 
         default:
             return ["ok": false, "error": "Unknown cmd: \(cmd)"]
         }
     }
 
-    private func findTunnel(_ target: String) -> TunnelConfig? {
-        if let uuid = UUID(uuidString: target) {
+    private func waitForTunnel(id: UUID, timeoutSeconds: Double) async -> (Bool, String?) {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            let st = statuses[id] ?? .stopped
+            switch st {
+            case .connected:
+                return (true, nil)
+            case let .error(msg):
+                return (false, msg)
+            case .stopped:
+                return (false, "Tunnel stopped")
+            case .connecting:
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        let finalStatus = statuses[id] ?? .stopped
+        if case .connected = finalStatus { return (true, nil) }
+        if case let .error(msg) = finalStatus { return (false, msg) }
+        return (false, "Timed out waiting for tunnel to connect (\(Int(timeoutSeconds))s)")
+    }
+
+    private func parseTimeout(from req: [String: Any]) -> Double {
+        let raw: Double
+        if let d = req["timeout"] as? Double {
+            raw = d
+        } else if let i = req["timeout"] as? Int {
+            raw = Double(i)
+        } else {
+            raw = 10.0
+        }
+        return max(1.0, min(30.0, raw))
+    }
+
+    private func parseSinglePort(_ value: Any?) -> Int? {
+        if let i = value as? Int, (1...65535).contains(i) { return i }
+        if let s = value as? String, let i = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(i) {
+            return i
+        }
+        return nil
+    }
+
+    private func parsePorts(from req: [String: Any]) -> (Int, Int)? {
+        if let portSpec = req["port"] as? String {
+            let trimmed = portSpec.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.contains(":") {
+                let parts = trimmed.split(separator: ":", maxSplits: 1).map {
+                    String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if parts.count == 2,
+                   let lp = Int(parts[0]), (1...65535).contains(lp),
+                   let rp = Int(parts[1]), (1...65535).contains(rp) {
+                    return (lp, rp)
+                }
+                return nil
+            } else if let p = Int(trimmed), (1...65535).contains(p) {
+                return (p, p)
+            }
+        }
+        let portInt = parseSinglePort(req["port"])
+        let lp = parseSinglePort(req["localPort"]) ?? portInt
+        let rp = parseSinglePort(req["remotePort"]) ?? lp
+        guard let local = lp, let remote = rp else { return nil }
+        return (local, remote)
+    }
+
+    private func findHost(_ input: String) -> TargetHost? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let uuid = UUID(uuidString: trimmed), let byID = hosts.first(where: { $0.id == uuid }) {
+            return byID
+        }
+        if let exactHost = hosts.first(where: { $0.host.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return exactHost
+        }
+        return hosts.first(where: { !$0.alias.isEmpty && $0.alias.caseInsensitiveCompare(trimmed) == .orderedSame })
+    }
+
+    private func findTunnel(target: String, hostInput: String, port: Int?) -> TunnelConfig? {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let uuid = UUID(uuidString: trimmedTarget) {
             return tunnels.first { $0.id == uuid }
         }
-        return tunnels.first { $0.name.caseInsensitiveCompare(target) == .orderedSame }
+
+        let resolvedHost = findHost(hostInput)?.host ?? hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pool: [TunnelConfig]
+        if resolvedHost.isEmpty {
+            pool = tunnels
+        } else {
+            pool = tunnels.filter { $0.sshHost.caseInsensitiveCompare(resolvedHost) == .orderedSame }
+        }
+
+        if let p = port {
+            if let byLocal = pool.first(where: { $0.localPort == p }) { return byLocal }
+            if let byRemote = pool.first(where: { $0.remotePort == p }) { return byRemote }
+        }
+
+        if !trimmedTarget.isEmpty {
+            if let byName = pool.first(where: { $0.name.caseInsensitiveCompare(trimmedTarget) == .orderedSame }) {
+                return byName
+            }
+            if let targetPort = Int(trimmedTarget), (1...65535).contains(targetPort) {
+                if let byLocal = pool.first(where: { $0.localPort == targetPort }) { return byLocal }
+                if let byRemote = pool.first(where: { $0.remotePort == targetPort }) { return byRemote }
+            }
+        }
+        return nil
+    }
+
+    private func serializeHost(_ h: TargetHost) -> [String: Any] {
+        [
+            "id": h.id.uuidString,
+            "host": h.host,
+            "alias": h.alias,
+            "defaultLocalHost": h.defaultLocalHost,
+            "defaultRemoteHost": h.defaultRemoteHost,
+            "defaultAutoReconnect": h.defaultAutoReconnect,
+            "tunnel_count": tunnels(for: h).count,
+            "active_count": activeCount(for: h),
+        ]
     }
 
     private func serializeTunnel(_ t: TunnelConfig) -> [String: Any] {
         let st = statuses[t.id] ?? .stopped
         var errStr: Any = NSNull()
         if case let .error(msg) = st { errStr = msg }
+        let matchedHost = hosts.first(where: { $0.host == t.sshHost.trimmingCharacters(in: .whitespacesAndNewlines) })
         return [
             "id": t.id.uuidString,
             "name": t.name,
             "sshHost": t.sshHost,
+            "hostAlias": matchedHost?.alias ?? "",
             "localHost": t.localHost,
             "localPort": t.localPort,
             "remoteHost": t.remoteHost,
             "remotePort": t.remotePort,
+            "url": browserURLString(for: t),
+            "sshCommand": sshCommand(for: t),
             "autoReconnect": t.autoReconnect,
+            "state": st.stateKey,
             "status": st.label,
             "active": st.isActive,
             "connected": st == .connected,

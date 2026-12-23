@@ -41,7 +41,7 @@ final class ControlServer: @unchecked Sendable {
             return
         }
         chmod(socketPath, 0o600)
-        guard listen(fd, 8) == 0 else {
+        guard listen(fd, 16) == 0 else {
             close(fd)
             return
         }
@@ -80,13 +80,15 @@ final class ControlServer: @unchecked Sendable {
 
     private func handleClient(fd: Int32) {
         defer { close(fd) }
-        var tv = timeval(tv_sec: 5, tv_usec: 0)
-        _ = withUnsafePointer(to: &tv) {
+        var recvTV = timeval(tv_sec: 5, tv_usec: 0)
+        _ = withUnsafePointer(to: &recvTV) {
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, $0, socklen_t(MemoryLayout<timeval>.size))
         }
-        _ = withUnsafePointer(to: &tv) {
+        var sendTV = timeval(tv_sec: 35, tv_usec: 0)
+        _ = withUnsafePointer(to: &sendTV) {
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, $0, socklen_t(MemoryLayout<timeval>.size))
         }
+
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -108,14 +110,14 @@ final class ControlServer: @unchecked Sendable {
         Task { @MainActor [weak self] in
             defer { sem.signal() }
             guard let mgr = self?.manager else { return }
-            response = mgr.handleControlRequest(req)
+            response = await mgr.handleControlRequest(req)
         }
         sem.wait()
         writeJSON(fd: fd, obj: response)
     }
 
     private func writeJSON(fd: Int32, obj: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]),
               var line = String(data: data, encoding: .utf8) else { return }
         line.append("\n")
         _ = line.withCString { ptr in

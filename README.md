@@ -42,7 +42,7 @@
 - **Resilient by Default** — Built-in local port readiness probing, local port conflict detection, and exponential-backoff auto-reconnect (`ServerAliveInterval=15`).
 - **Restrained Native Craft** — Adapts seamlessly to macOS Light (`#F8F6F0` Warm Bone) and Dark (`#1E2221` Deep Charcoal) modes accented with Living Moss (`#2A5A43`), with zero third-party dependencies.
 - **10 Languages Built In** — Defaults to English and switches live without restart across English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский, plus Follow System.
-- **Local Control Socket for Scripts & AI Agents** — Ships with a Unix domain socket (`control.sock`) so your CLI scripts or AI agents can query or register tunnels automatically.
+- **Built-in Native CLI for AI Agents** — Ships a zero-dependency Swift CLI (`vittunnel`) bundled directly inside `VitTunnel.app`. Once linked to `PATH` (automatically by `build.sh` or via **Gear → Install CLI**), any local AI agent can discover and run `vittunnel up <host> <port>` to open tunnels and get back a ready-to-visit JSON `url`.
 
 ---
 
@@ -76,7 +76,9 @@ cd VitTunnel
 ./build.sh
 ```
 
-`build.sh` generates the vector `.icns` icon, compiles the Swift sources directly with `swiftc -O`, ad-hoc signs the bundle, and installs `/Applications/VitTunnel.app`.
+`build.sh` generates the vector `.icns` icon, compiles both the macOS app and the bundled `vittunnel` CLI binary with `swiftc -O`, ad-hoc signs the bundle, installs `/Applications/VitTunnel.app`, and symlinks `~/.local/bin/vittunnel`.
+
+If you installed `VitTunnel.app` directly into `/Applications`, click the top-right **gear icon → Install CLI (vittunnel)** to link it into `~/.local/bin/vittunnel`.
 
 Launch it from Spotlight or terminal:
 
@@ -86,30 +88,37 @@ open /Applications/VitTunnel.app
 
 ---
 
-## Local Control API (`control.sock`)
+## Native CLI & AI Agent Control
 
-VitTunnel listens on a local Unix domain socket (`chmod 0600`) at:
-
-```text
-~/Library/Application Support/TunnelManager/control.sock
-```
-
-Your scripts—or an AI agent running on your Mac—can inspect or create tunnels with single-line JSON:
+VitTunnel bundles a native CLI at `/Applications/VitTunnel.app/Contents/Resources/bin/vittunnel` (linked to `~/.local/bin/vittunnel`). Every command outputs clean JSON with stable machine states (`stopped` / `connecting` / `connected` / `error`) and automatically launches VitTunnel in the background if it isn't running yet.
 
 ```bash
-# Check hosts and tunnel status
-echo '{"cmd":"status"}' | nc -U "$HOME/Library/Application Support/TunnelManager/control.sock"
+# Add/update, start, and wait until connected (returns live URL)
+vittunnel up gpu-dev 8080 --name "AI Dashboard"
 
-# Add and immediately start a same-port tunnel
-echo '{"cmd":"add","sshHost":"gpu-dev","port":8080,"name":"AI Monitor","start":true}' \
-  | nc -U "$HOME/Library/Application Support/TunnelManager/control.sock"
+# Split port mapping + open in browser once ready
+vittunnel up gpu-dev 18080:3000 --open
 
-# Stop a tunnel by name (or "all")
-echo '{"cmd":"stop","target":"AI Monitor"}' \
-  | nc -U "$HOME/Library/Application Support/TunnelManager/control.sock"
+# Inspect all hosts and tunnels (or filter by host / alias)
+vittunnel status
+vittunnel status --host gpu-dev
+
+# Stop a tunnel, all tunnels on a host, or everything
+vittunnel stop gpu-dev 8080
+vittunnel stop --host gpu-dev
+vittunnel stop all
+
+# Open in browser or inspect recent SSH logs
+vittunnel open gpu-dev 8080
+vittunnel logs --tail 20
+
+# Manage target hosts
+vittunnel host list
+vittunnel host add 192.168.1.100 --alias gpu-dev
+vittunnel host remove gpu-dev
 ```
 
-Supported commands: `status`, `add`, `start`, `stop`, `remove`.
+Under the hood, the CLI talks to the local Unix domain socket (`chmod 0600`) at `~/Library/Application Support/TunnelManager/control.sock`.
 
 ---
 
@@ -126,9 +135,10 @@ The entire app is intentionally compact and dependency-free:
 VitTunnel/
 ├── TunnelApp.swift        # SwiftUI window, unified titlebar tabs, quick-add bar, menu bar popover
 ├── TunnelManager.swift    # SSH process lifecycle, port probing, auto-reconnect, persistence
-├── ControlServer.swift    # Local Unix domain socket JSON server
+├── ControlServer.swift    # Local Unix domain socket async JSON server
 ├── Localization.swift     # 10-language i18n engine (instant live switching)
+├── CLI/main.swift         # Native Swift CLI bundled inside VitTunnel.app/Contents/Resources/bin/vittunnel
 ├── make_icon.swift        # CoreGraphics generator for the Dual-Port Bridge AppIcon.icns
 ├── Info.plist             # App bundle metadata & declared localizations
-└── build.sh               # One-command compile, icon build, sign & install script
+└── build.sh               # One-command compile, icon build, sign, install & CLI link script
 ```

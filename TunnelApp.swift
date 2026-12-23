@@ -407,7 +407,15 @@ struct MainView: View {
                 onAddHost: { showingAddHost = true },
                 onEditHost: { editingHost = $0 },
                 onAddAdvancedTunnel: { showingAddTunnel = true },
-                onRequestDeleteHost: { requestDeleteHost($0) }
+                onRequestDeleteHost: { requestDeleteHost($0) },
+                onInstallCLI: {
+                    let res = manager.installCLI()
+                    if res.ok {
+                        showToast(l10n.fmt("toast.cli_installed", res.message))
+                    } else {
+                        showToast(l10n.fmt("toast.cli_failed", res.message))
+                    }
+                }
             )
 
             Rectangle()
@@ -571,6 +579,7 @@ private struct UnifiedTitlebarTabs: View {
     let onEditHost: (TargetHost) -> Void
     let onAddAdvancedTunnel: () -> Void
     let onRequestDeleteHost: (TargetHost) -> Void
+    let onInstallCLI: () -> Void
 
     var body: some View {
         ZStack {
@@ -625,6 +634,16 @@ private struct UnifiedTitlebarTabs: View {
                     )
 
                     OverflowMenuButton(systemName: "gearshape") {
+                        Button {
+                            onInstallCLI()
+                        } label: {
+                            if manager.isCLIInstalled {
+                                Label(l10n.t("menu.cli_installed"), systemImage: "checkmark")
+                            } else {
+                                Text(l10n.t("menu.install_cli"))
+                            }
+                        }
+
                         if let currentHost = manager.selectedHost {
                             Button(l10n.t("menu.edit_host")) { onEditHost(currentHost) }
                             Button(l10n.t("menu.new_tunnel_advanced")) { onAddAdvancedTunnel() }
@@ -654,6 +673,16 @@ private struct UnifiedTitlebarTabs: View {
                                         Text(lang.nativeLabel)
                                     }
                                 }
+                            }
+                        }
+
+                        Button {
+                            onInstallCLI()
+                        } label: {
+                            if manager.isCLIInstalled {
+                                Label(l10n.t("menu.cli_installed"), systemImage: "checkmark")
+                            } else {
+                                Text(l10n.t("menu.install_cli"))
                             }
                         }
 
