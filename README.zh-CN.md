@@ -18,16 +18,27 @@
 > 于是我顺手做了 **VitTunnel**，帮自己更顺手地管理通往每台开发机的 SSH 隧道。它是一个非常简单、垂直的小玩具；如果你也有类似的需求，很高兴能帮你解决这个问题。祝生活愉快。
 
 <div align="center">
-  <img src="assets/workflow.svg" alt="VitTunnel Workflow" width="100%" />
+  <img src="assets/media/01-hero-showcase.png" alt="VitTunnel 桌面端与菜单栏界面展示" width="100%" />
 </div>
 
-## 特性
+## 操作演示
+
+<div align="center">
+  <img src="assets/media/vittunnel-promo.gif" alt="VitTunnel 操作演示动图" width="100%" />
+  <p><sub><a href="assets/media/vittunnel-promo.mp4">下载 1080p MP4 高清演示视频</a></sub></p>
+</div>
+
+## 特性与三步上手
 
 - **按机器分 Tab** — 添加一台目标机器（IP 或 `~/.ssh/config` 别名）作为一个标签页，后续新增隧道无需重复填 IP。
 - **单端口极速添加** — 输入 `8080` 回车即建 `8080 → 8080`；需要异端口时点 **不同端口（Split）** 或直接输入 `18080:3000`。
 - **菜单栏常驻 & 自动重连** — 关闭窗口后在菜单栏安静运行，内置端口就绪探测、冲突提示与断线自动重连。
 - **内置原生 CLI（AI 友好）** — App 自带零依赖 `vittunnel` 命令（JSON 输出、自动拉起应用、支持等待连通并返回 URL）。
 - **10 种语言 & 深浅色自适应** — 适配 macOS 浅色/深色模式，右上角齿轮菜单可无重启实时切换语言。
+
+<div align="center">
+  <img src="assets/media/02-tutorial-workflow.png" alt="三步开启你的第一条 SSH 隧道" width="100%" />
+</div>
 
 ## 安装
 
@@ -42,6 +53,10 @@ open /Applications/VitTunnel.app
 `build.sh` 会一并编译主应用与内置 CLI，安装 `/Applications/VitTunnel.app` 并自动软链 `~/.local/bin/vittunnel`（也可随时在右上角 **齿轮 → 安装 CLI** 一键安装）。
 
 ## CLI 用法
+
+<div align="center">
+  <img src="assets/media/03-tutorial-cli-ai.png" alt="通过 CLI 或 AI Agent 一键启动隧道" width="100%" />
+</div>
 
 ```bash
 vittunnel up gpu-dev 8080 --name "AI Dashboard"   # 添加、启动并等待连通

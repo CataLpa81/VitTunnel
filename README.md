@@ -18,16 +18,27 @@
 > So I built **VitTunnel**: a small, focused utility to add and toggle SSH tunnels in a couple of keystrokes. It's a simple little toy—if you share a similar workflow, I'm glad it can save you some hassle. Have a great day!
 
 <div align="center">
-  <img src="assets/workflow.svg" alt="VitTunnel Workflow" width="100%" />
+  <img src="assets/media/01-hero-showcase.png" alt="VitTunnel Desktop Window and Menu Bar Popover" width="100%" />
 </div>
 
-## Features
+## Demo
+
+<div align="center">
+  <img src="assets/media/vittunnel-promo.gif" alt="VitTunnel Interactive Demo" width="100%" />
+  <p><sub><a href="assets/media/vittunnel-promo.mp4">Download 1080p MP4 demo</a></sub></p>
+</div>
+
+## Features & Workflow
 
 - **Host Tabs** — Add a target machine (IP or `~/.ssh/config` alias) once; every tunnel under it inherits the host automatically.
 - **One-Port Quick Add** — Type `8080` and press `Return` for `8080 → 8080`, or click **Split** / type `18080:3000` for different ports.
 - **Menu Bar & Auto-Reconnect** — Keeps running quietly in the menu bar when closed, with port readiness checks and auto-reconnect.
 - **Native CLI for AI Agents** — Bundles a zero-dependency `vittunnel` CLI inside the app (JSON output, auto-launches app, waits until connected).
 - **10 Languages & Light/Dark Mode** — Adapts to macOS appearance and switches languages live from the gear menu.
+
+<div align="center">
+  <img src="assets/media/02-tutorial-workflow.png" alt="Open your first SSH tunnel in 3 steps" width="100%" />
+</div>
 
 ## Install
 
@@ -42,6 +53,10 @@ open /Applications/VitTunnel.app
 `build.sh` compiles the app and bundled CLI, installs `/Applications/VitTunnel.app`, and symlinks `~/.local/bin/vittunnel` (or install the CLI anytime via **Gear → Install CLI**).
 
 ## CLI Usage
+
+<div align="center">
+  <img src="assets/media/03-tutorial-cli-ai.png" alt="Start a tunnel from the CLI or AI agent" width="100%" />
+</div>
 
 ```bash
 vittunnel up gpu-dev 8080 --name "AI Dashboard"   # Add, start & wait until ready
